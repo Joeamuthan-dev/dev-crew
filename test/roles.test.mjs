@@ -7,9 +7,11 @@ import { taskSystemPrompt } from '../lib/prompts.mjs';
 import { parseReview, reviewMarkdown, reviewCounts } from '../lib/review.mjs';
 import { cleanRef } from '../lib/git.mjs';
 
-test('the built-in crew has the Code Reviewer and the Conflict Fixer', () => {
+test('the built-in crew has the Code Reviewer, the Conflict Fixer and the PR Comment Fixer', () => {
   const ids = BUILT_IN_ROLES.map(r => r.id);
-  assert.deepEqual(ids, ['architect', 'frontend', 'backend', 'database', 'qa', 'devops', 'reviewer', 'conflicts']);
+  assert.deepEqual(ids, ['architect', 'frontend', 'backend', 'database', 'qa', 'devops', 'reviewer', 'conflicts', 'prfixer']);
+  assert.equal(roleKind('prfixer'), 'prcomments');
+  assert.equal(roleById('prfixer').defaultMode, 'change');
   assert.equal(roleById('reviewer').kind, 'review');
   assert.equal(roleById('reviewer').defaultMode, 'analyze');
   assert.equal(roleKind('conflicts'), 'conflicts');

@@ -515,8 +515,8 @@ input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb
 #assignForm.planning .not-planning, #assignForm.planning #baseField { display: none; }
 /* Code Reviewer / Conflict Fixer: their own branch fields instead of the kind-of-task choice. */
 #assignForm .kind-fields { display: none; }
-#assignForm.kind-is-review .kind-review, #assignForm.kind-is-conflicts .kind-conflicts { display: block; }
-#assignForm.kind-is-review .mode-field, #assignForm.kind-is-conflicts .mode-field { display: none; }
+#assignForm.kind-is-review .kind-review, #assignForm.kind-is-conflicts .kind-conflicts, #assignForm.kind-is-prcomments .kind-prcomments { display: block; }
+#assignForm.kind-is-review .mode-field, #assignForm.kind-is-conflicts .mode-field, #assignForm.kind-is-prcomments .mode-field, #assignForm.kind-is-prcomments #baseField { display: none; }
 #assignForm.planning .kind-fields { display: none; }
 .kind-fields .hint { margin: 0 0 8px; }
 .handoff { border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; margin-top: 8px; display: grid; gap: 4px; font-size: 13px; }
@@ -905,3 +905,11 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .lead-finals { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 10px; }
 .lead-finals li { border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; }
 pre.mini { font-size: 11.5px; max-height: 320px; overflow: auto; background: var(--panel-2); padding: 8px; border-radius: 6px; margin: 6px 0 0; white-space: pre; }
+
+/* PR Comment Fixer: drafted replies to read, edit and post */
+.prc-list { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 10px; }
+.prc-item { border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; display: grid; gap: 6px; }
+.prc-said { font-size: 12.5px; color: var(--muted); border-left: 3px solid var(--line); padding-left: 8px; white-space: pre-wrap; }
+.prc-reply { width: 100%; font: inherit; font-size: 13px; }
+.prc-reply-done { font-size: 13px; white-space: pre-wrap; }
+.prc-opts { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; }

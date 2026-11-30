@@ -19,6 +19,10 @@ machine with your own Claude login. Nothing is hosted anywhere.
 - **Plans with parallel steps.** The Architect splits a feature into linked tasks. Steps that don't
   depend on each other run at the same time, each on its own branch. The Conflict Fixer then merges
   those branches, so you review one branch.
+- **PR Comment Fixer.** Give it an Azure DevOps pull request number. It answers every open
+  review comment, fixes the code where a comment needs it, and drafts a reply for each comment for
+  you to edit and post. Each comment becomes a lesson for the role that should have caught it, so
+  the crew doesn't get the same comment twice.
 - **Lead a ticket.** Give a ticket to one agent and tick **Lead it**. That agent reviews the ticket
   and the code, splits the work across the crew by role and starts it straight away. You get one
   checked, reviewed branch per repo, and nothing is pushed. A **practice run** does the same, then
@@ -316,6 +320,32 @@ done for real in throwaway branches. At the end Dev Crew keeps the change itself
 read, deletes the branches and worktrees, and keeps the lessons each agent wrote (the Lessons tab),
 which every later run on that repo uses. A practice run costs the same as a real one.
 
+### PR Comment Fixer
+
+When reviewers leave comments on a pull request, assign the **PR Comment Fixer** and give it the
+pull request number. It needs an Azure DevOps Personal Access Token with **Code: Read & write**
+only (Settings → Integrations → Azure DevOps, or the `AZDO_TOKEN` environment variable). The token
+is kept masked and is sent only to Azure DevOps.
+
+1. Dev Crew reads the pull request's open comment threads (not system notes, not threads already
+   fixed or closed) and makes a branch from the pull request's branch.
+2. The fixer reads each comment with the code it points at, then fixes it (with a test when
+   behaviour changes), answers it, or declines it politely with evidence. Fixes are committed as
+   `[PRF] … (thread 42)`. Dev Crew runs your checks on the branch, as for any change.
+3. The task panel shows every comment with a drafted reply, written in the first person as you.
+   Edit any reply, untick the ones you don't want to send, and press **Post**. Replies go out
+   under your Azure DevOps account, and only when you press it.
+4. To put the fixes on the pull request, copy the push command from the panel. It only adds
+   commits. After pushing, tick **Mark the thread fixed** on fixed comments when you post.
+
+**Comments become lessons.** For every comment that taught something, the fixer writes a one-line
+rule and names the role that should have caught it, for example *Backend Engineer: validate route
+ids before querying the database*. These go into the repo's Lessons tab and into every later run
+there, so the other roles stop making that mistake. Pin, edit or mute them in the Lessons tab.
+
+The fixer never pushes, never takes part in plans or handoffs (it needs a pull request), and never
+leads a ticket.
+
 ## Roles
 
 Each role is written as a senior specialist with about ten years in the job: how they work, what
@@ -568,6 +598,8 @@ lib/quality.mjs     quality profiles: suggested commands, the review checklist, 
 lib/lessons.mjs     lessons from past runs: collected, ranked and given to the next runs
 lib/workflow.mjs    after a change: fix-up rounds, automatic review, and the default base branch
 lib/lead.mjs        a ticket led by one agent: where it stands, its final branches, practice runs
+lib/azdo.mjs        Azure DevOps pull requests: remotes, open threads, replies (PAT)
+lib/prcomments.mjs  the PR Comment Fixer: its rules, its drafted replies, comments as lessons
 scripts/graph-trial.mjs  measures a knowledge graph: the same questions with and without it
 lib/prompts.mjs     task, report and stand-up prompts
 lib/claude.mjs      runs `claude -p`, and the allow/deny tool lists
