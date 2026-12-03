@@ -913,3 +913,8 @@ pre.mini { font-size: 11.5px; max-height: 320px; overflow: auto; background: var
 .prc-reply { width: 100%; font: inherit; font-size: 13px; }
 .prc-reply-done { font-size: 13px; white-space: pre-wrap; }
 .prc-opts { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; }
+
+/* a run that needs the owner */
+.needs-you .box { border-color: var(--amber); }
+.needs-you .ny-head { font-weight: 600; margin-bottom: 4px; }
+.needs-you .ny-why { margin-bottom: 6px; }

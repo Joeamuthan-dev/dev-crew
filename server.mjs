@@ -19,7 +19,7 @@ import { checkRequest } from './lib/guard.mjs';
 import { resolveLimits, cleanLimits, estimate, queueEta, spendToday, limitState } from './lib/limits.mjs';
 import { parseHandoffs, parsePlan, depsState, startPoint, handoffPolicy, MAX_CHAIN_DEPTH, integratePlan, planWaves } from './lib/handoffs.mjs';
 import { runChecks, qualityAllowRules, suggestQuality, failedChecks } from './lib/quality.mjs';
-import { fixupPrompt, needsFixup, shouldAutoReview, pickBase } from './lib/workflow.mjs';
+import { fixupPrompt, needsFixup, shouldAutoReview, pickBase, parseOutcome, needsYouFor, needsYouText } from './lib/workflow.mjs';
 import { parseLessons, lessonsFromTask, addLessons, lessonsPromptBlock, lessonKey, rank } from './lib/lessons.mjs';
 import { planHousekeeping, planSummary, planIsEmpty } from './lib/housekeeping.mjs';
 import { gatherFacts, runPlan, clearTmp, canonical } from './lib/cleanup.mjs';
@@ -203,7 +203,7 @@ function watchTimeout(job, limits, handle) {
  */
 function refreshBlocked() {
   for (const t of S.tasks) {
-    if (!(t.dependsOn || []).length || (t.status !== 'queued' && t.status !== 'blocked')) continue;
+    if (!(t.dependsOn || []).length || (t.status !== 'queued' && t.status !== 'blocked') || t.needsYou) continue;
     const d = depsState(t, taskById);
     if (d.state === 'blocked' && t.status === 'queued') {
       t.status = 'blocked';
@@ -371,6 +371,7 @@ function slug(s) {
 async function execTask(t, handle) {
   const refusedBefore = (t.refused || []).length; // for "commands were refused in this run" alerts
   t.error = '';
+  delete t.needsYou;
   touchTask(t);
   let repo = null;
   try {
@@ -486,7 +487,7 @@ async function execTask(t, handle) {
         // the project's quality bar, what the checks said about a reviewed branch, and lessons
         quality: p.quality, stack: p.stack,
         checks: reviewed && (reviewed.checks || []).length ? reviewed.checks : null,
-        lessons: lessonsPromptBlock((S.lessons || {})[lessonKey(p.id, t.repo)]),
+        lessons: lessonsPromptBlock(lessonsFor(p, t.planTask || t.lead ? '*' : t.repo)),
         graphTools: graphCtx.tools.length > 0,
         canMerge: !!mergeRoleOf(p),
         prComments: t.prComments,
@@ -599,9 +600,20 @@ async function execTask(t, handle) {
       t.status = 'failed';
       t.error = 'The merge was left half-finished. Send a follow-up to finish it, or abort it with a new task.';
     }
-    else if (res.ok) { t.status = 'done'; takeNextSteps(t, p, res.result); }
+    else if (res.ok) {
+      // A run that ended normally is only Done when it did the work. Blocked, partly done, no
+      // changes without a reason, or checks still failing after the fix-up rounds: the owner
+      // decides (Continue with a follow-up, or Accept as done), and later steps wait.
+      const ny = needsYouFor(t, parseOutcome(res.result), cfg.settings.workflow);
+      if (ny) {
+        t.status = 'blocked';
+        t.needsYou = { ...ny, at: Date.now() };
+        t.error = needsYouText(ny);
+        log(t.id, 'warn', `Needs you. ${t.error}`);
+      } else { t.status = 'done'; takeNextSteps(t, p, res.result); }
+    }
     else { t.status = 'failed'; t.error = res.error; log(t.id, 'err', res.error); }
-    if (t.status === 'done' || t.status === 'failed') learnFrom({ ...t, refused: (t.refused || []).slice(refusedBefore) }, p, res.result);
+    if (t.status === 'done' || t.status === 'failed' || t.needsYou) learnFrom({ ...t, refused: (t.refused || []).slice(refusedBefore) }, p, res.result);
     if (t.status === 'done') afterDone(t, p);
   } catch (e) {
     t.status = handle.cancelled ? 'cancelled' : 'failed';
@@ -1027,6 +1039,13 @@ function mergeRoleOf(p) {
 }
 
 /** Keep what a finished run taught us about its repo, for the next runs there. */
+/** A repo's lessons plus the project-wide ones; for '*' (planners, leads) every repo's. */
+function lessonsFor(p, repo) {
+  const all = S.lessons || {};
+  if (repo && repo !== '*') return [...(all[lessonKey(p.id, repo)] || []), ...(all[lessonKey(p.id, '*')] || [])];
+  return Object.entries(all).filter(([k]) => k.startsWith(`${p.id}/`)).flatMap(([, v]) => v || []);
+}
+
 function learnFrom(t, p, result) {
   const items = [...parseLessons(result).map(text => ({ text, source: 'agent' })), ...lessonsFromTask(t),
     ...(t.prComments ? lessonsFromReplies(t.prComments.replies, roleName) : [])];
@@ -1477,6 +1496,22 @@ async function route(req, res, url) {
       const made = startPlan(t);
       touchTask(t);
       return send(res, 200, { task: t, tasks: made });
+    }
+    // /api/tasks/:id/accept: the owner read a run that needs them and takes it as done; the
+    // steps after it start.
+    if (m === 'POST' && action === 'accept') {
+      if (t.status !== 'blocked' || !t.needsYou) return send(res, 409, { error: 'Only a task that needs you can be accepted.' });
+      log(t.id, 'sys', `Accepted as done by the owner (${needsYouText(t.needsYou)}).`.slice(0, 600));
+      t.accepted = { ...t.needsYou, at: Date.now() };
+      delete t.needsYou;
+      t.status = 'done';
+      t.error = '';
+      const p = project(t.projectId);
+      if (p) { try { takeNextSteps(t, p, t.result || ''); } catch (e) { log(t.id, 'warn', e.message); } }
+      touchTask(t);
+      checkLead(t);
+      pump();
+      return send(res, 200, t);
     }
     if (m === 'POST' && action === 'cancel') {
       if (t.status === 'queued' || t.status === 'blocked') { t.status = 'cancelled'; t.pendingFollowup = ''; touchTask(t); }
