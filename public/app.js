@@ -186,6 +186,7 @@ function statusPill(t) {
   if (t.status === 'done' && t.origin !== 'plan' && (t.handoffs || []).some(h => h.status === 'proposed')) return '<span class="pill amber">Handoff</span>';
   if (t.status === 'done' && t.plan && t.plan.status === 'proposed') return '<span class="pill amber">Plan ready</span>';
   if (t.lead && t.status === 'done' && !t.lead.result) return t.lead.state === 'stuck' ? '<span class="pill amber">Needs you</span>' : '<span class="pill blue">Crew working</span>';
+  if (t.status === 'done' && t.prComments && (t.prComments.replies || []).some(r => !r.posted)) return '<span class="pill amber">Replies ready</span>';
   if (t.status === 'cancelled') return '<span class="pill">Cancelled</span>';
   if (needsReview(t)) return '<span class="pill amber">Review</span>';
   return '<span class="pill green">Done</span>';
@@ -1331,6 +1332,7 @@ async function renderSettings(main) {
   const hk = e.housekeeping;
   const ui = e.ui;
   const mon = (d.settings.monday || {});
+  const az = (d.settings.azdo || {});
   const opt = (v, cur, label = v) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
   const models = cur => [['sonnet', 'Sonnet: balanced'], ['opus', 'Opus: hardest tasks, costs most'], ['haiku', 'Haiku: quick and cheap']]
     .concat(['sonnet', 'opus', 'haiku'].includes(cur) ? [] : [[cur, cur]]).map(([v, t]) => opt(v, cur, t)).join('');
@@ -1403,6 +1405,13 @@ async function renderSettings(main) {
           ${mon.tokenSet ? '<label class="check"><input type="checkbox" name="mondayClear"> Remove the saved token</label>' : '<span></span>'}
         </div>
         <p class="hint">The token is stored in <code>crew.config.local.json</code> and never shown again here. Pick each project's board in Edit project.</p>`)}
+      ${sec('integrations', 'Azure DevOps', `${d.azdoTokenFromEnv ? '<p class="hint">A token is set in the <code>AZDO_TOKEN</code> environment variable; it is used instead of the one below.</p>' : ''}
+        <div class="grid3">
+          <div class="field"><label>Personal Access Token ${az.tokenSet ? `<span class="faint">(saved, ends ${esc(az.tokenHint)})</span>` : ''}</label><input type="password" name="azdoToken" autocomplete="off" placeholder="${az.tokenSet ? 'Leave blank to keep the saved token' : 'Paste a token to connect'}"></div>
+          ${az.tokenSet ? '<label class="check"><input type="checkbox" name="azdoClear"> Remove the saved token</label>' : '<span></span>'}
+          <span></span>
+        </div>
+        <p class="hint">Used by the PR Comment Fixer to read pull request comments and post the replies you approve. Create it in Azure DevOps → User settings → Personal access tokens, with <b>Code: Read &amp; write</b> only. Stored in <code>crew.config.local.json</code> and never shown again here.</p>`)}
 
       ${sec('appearance', 'Appearance', `<div class="set-rows">
           <div><label class="set-label">Theme</label>${seg('theme', ui.theme, [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']])}</div>
@@ -1533,6 +1542,7 @@ async function renderSettings(main) {
       housekeeping: { worktreeDays: F.worktreeDays.value, taskDays: F.taskDays.value, auto: F.hkAuto.checked },
       ui: { theme: radio('theme'), motion: radio('motion'), quality: radio('quality'), officeView: radio('officeView') },
       monday: { token: F.mondayToken.value, apiVersion: F.mondayApiVersion.value, clearToken: !!(F.mondayClear && F.mondayClear.checked) },
+      azdo: { token: F.azdoToken.value, clearToken: !!(F.azdoClear && F.azdoClear.checked) },
       advanced: { claudeCommand: F.claudeCommand.value, inheritClaudeEnv: F.inheritClaudeEnv.checked, port: F.port.value, workspace: F.workspace.value, permissionMode: F.permissionMode.value, strictMcp: F.strictMcp.checked },
       allowCommands: F.allowCommands.value,
     };
@@ -1597,7 +1607,7 @@ function roleCardsHtml(data) {
     const tag = !builtIn ? '<span class="pill blue">Custom</span>' : changed(r.id) ? '<span class="pill amber">Changed</span>' : '';
     return `<li class="role-card" style="--rc:${r.color}">
       <span class="role-chip" style="--rc:${r.color}">${esc(r.short)}</span>
-      <div class="grow"><b>${esc(r.name)}</b> ${tag}<div class="faint">${r.defaultMode === 'analyze' ? 'Reads and reports' : 'Changes code on its own branch'}${r.kind === 'review' ? ' · reviews branches and pull requests' : r.kind === 'conflicts' ? ' · may run git merge in its own worktree' : ''}${r.focus ? ` · ${esc(r.focus)}` : ''}</div></div>
+      <div class="grow"><b>${esc(r.name)}</b> ${tag}<div class="faint">${r.defaultMode === 'analyze' ? 'Reads and reports' : 'Changes code on its own branch'}${r.kind === 'review' ? ' · reviews branches and pull requests' : r.kind === 'conflicts' ? ' · may run git merge in its own worktree' : r.kind === 'prcomments' ? ' · answers and fixes pull request comments' : ''}${r.focus ? ` · ${esc(r.focus)}` : ''}</div></div>
       <button type="button" class="btn sm" data-role-edit="${esc(r.id)}">Edit</button>
     </li>`;
   }).join('')}</ul>`;
@@ -2287,7 +2297,7 @@ function refreshDrawer(first) {
         ${g.commits.length ? `<div class="commits">${esc(g.commits.join('\n'))}</div>` : ''}
         ${g.files ? `<details style="margin-top:6px"><summary style="cursor:pointer;color:var(--muted);font-size:12px">Files</summary><div class="commits">${esc(g.files)}</div></details>` : ''}
       </div>${cmds.map(([label, c]) => `<div style="font-size:12px;color:var(--faint);margin-top:8px">${label}</div><div class="cmd"><span>${esc(c)}</span><button class="btn sm ghost" data-copy="${esc(c)}">Copy</button></div>`).join('')}</div>` : ''}
-    ${workflowHtml(t)}${checksHtml(t)}${noChangesHtml(t)}${refusedHtml(t)}${reviewHtml(t)}${mergeHtml(t, repo)}${reviewAsk(t)}
+    ${workflowHtml(t)}${checksHtml(t)}${noChangesHtml(t)}${refusedHtml(t)}${reviewHtml(t)}${prCommentsHtml(t, repo)}${mergeHtml(t, repo)}${reviewAsk(t)}
     ${leadHtml(t)}${handoffsHtml(t)}${planHtml(t)}${chainHtml(t)}
     ${t.result ? `<div class="d-section"><h4>Report</h4>${md(t.review && t.review.result ? t.result.replace(/\n##\s*Review\s*\n[\s\S]*$/i, '') : t.result)}</div>` : ''}
     ${(t.history || []).length > 1 ? `<div class="d-section"><h4>Earlier turns</h4>${t.history.slice(0, -1).map(h => `<details class="box" style="margin-bottom:6px"><summary style="cursor:pointer">${esc(h.prompt.slice(0, 120))} · ${ago(h.at)}</summary>${md(h.result)}</details>`).join('')}</div>` : ''}`;
@@ -2413,6 +2423,43 @@ function reviewHtml(t) {
     ${checklistHtml(r.checklist)}
     ${rows ? `<ul class="findings">${rows}</ul>` : ''}
     ${posted}${t.status === 'done' ? post : ''}</div>`;
+}
+
+// The owner's edits to drafted replies, kept across re-renders of the panel.
+const prcEdits = {};
+const PRC_ACTION = { fixed: ['Fixed', 'green'], answered: ['Answered', 'blue'], declined: ['Declined', 'amber'] };
+
+/** The PR Comment Fixer's drafted replies: read, edit, then post them on the pull request. */
+function prCommentsHtml(t, repo) {
+  const pc = t.prComments;
+  if (!pc) return '';
+  const ed = prcEdits[t.id] || {};
+  const head = `<p class="hint">Pull request <a href="${esc(pc.url)}" target="_blank" rel="noopener">#${esc(pc.prNumber)}</a> · ${esc(pc.title)} · <code>${esc(pc.source)}</code> into <code>${esc(pc.target)}</code> · ${pc.threads.length} open thread(s)</p>`;
+  const replies = pc.replies || [];
+  if (!replies.length) {
+    const list = pc.threads.map(th => `<li><b>${th.file ? `<code>${esc(th.file)}${th.line ? ':' + th.line : ''}</code>` : 'General'}</b> ${esc(th.comments[0].author)}: ${esc(th.comments[0].text.slice(0, 240))}</li>`).join('');
+    return `<div class="d-section"><h4>PR comments</h4>${head}<ul class="prc-list">${list}</ul>${t.status === 'done' ? '<p class="hint">No replies came back; see the report, or send a follow-up asking for the Replies section.</p>' : ''}</div>`;
+  }
+  const rows = replies.map(r => {
+    const th = pc.threads.find(x => x.id === r.thread) || { comments: [{ author: '', text: '' }] };
+    const [word, cls] = PRC_ACTION[r.action] || PRC_ACTION.answered;
+    const e = ed[r.thread] || {};
+    const said = th.comments.map(c => `<div><b>${esc(c.author)}:</b> ${esc(c.text)}</div>`).join('');
+    return `<li class="prc-item" data-thread="${r.thread}">
+      <div class="f-top"><span class="pill ${cls}">${word}</span> ${th.file ? `<code>${esc(th.file)}${th.line ? ':' + th.line : ''}</code>` : '<span class="faint">General comment</span>'}${r.commit ? ` <span class="faint">· ${esc(r.commit)}</span>` : ''}${r.posted ? ` <span class="pill green">Posted${r.resolved ? ' · resolved' : ''}</span>` : ''}</div>
+      <div class="prc-said">${said}</div>
+      ${r.posted ? `<div class="prc-reply-done">${esc(r.reply)}</div>`
+        : `<textarea class="prc-reply" rows="3" data-prc-edit="${r.thread}">${esc(e.reply != null ? e.reply : r.reply)}</textarea>
+      <div class="prc-opts"><label class="check"><input type="checkbox" data-prc-post="${r.thread}" ${e.post === false ? '' : 'checked'}> Post this reply</label>${r.action === 'fixed' ? ` <label class="check"><input type="checkbox" data-prc-resolve="${r.thread}" ${e.resolve ? 'checked' : ''}> Mark the thread fixed</label>` : ''}</div>`}
+      ${r.lesson ? `<div class="faint">Lesson${r.role ? ` for the ${esc(roleOf(r.role).name)}` : ''}: ${esc(r.lesson)}</div>` : ''}
+    </li>`;
+  }).join('');
+  const left = replies.filter(r => !r.posted).length;
+  const push = repo && t.branch && (t.git || {}).commits && t.git.commits.length
+    ? `<div style="font-size:12px;color:var(--faint);margin-top:8px">Put the fixes on the pull request (it only adds commits). Push before marking threads fixed.</div><div class="cmd"><span>${esc(`git -C "${repo.path}" push origin ${t.branch}:${pc.source}`)}</span><button class="btn sm ghost" data-copy="${esc(`git -C "${repo.path}" push origin ${t.branch}:${pc.source}`)}">Copy</button></div>` : '';
+  const post = left && t.status === 'done'
+    ? `<div class="card-actions"><button class="btn primary" data-prc-send>Post ${left} repl${left === 1 ? 'y' : 'ies'} on #${esc(pc.prNumber)}</button></div><p class="hint">Posted under your Azure DevOps account. Edit any reply first; untick the ones you don't want to send.</p>` : '';
+  return `<div class="d-section"><h4>PR comments</h4>${head}<ul class="prc-list">${rows}</ul>${push}${post}</div>`;
 }
 
 function checklistHtml(list) {
@@ -2633,6 +2680,13 @@ function openAssign(pre = {}) {
           <div class="field"><label>Merge in</label><input type="text" name="mergeTarget" list="branchList" autocomplete="off" spellcheck="false" placeholder="origin/main"></div>
         </div>
       </div>
+      <div class="kind-fields kind-prcomments">
+        <p class="hint">The PR Comment Fixer reads every open comment on the Azure DevOps pull request, fixes the code on its own branch (made from the pull request's branch) and drafts a reply for each comment. You read the replies and post them; you push the fix branch yourself. Each comment also becomes a lesson for the role that should have caught it.</p>
+        <div class="grid2">
+          <div class="field"><label>Pull request</label><input type="text" name="prcPr" inputmode="numeric" placeholder="#123" value="${esc(pre.prNumber || '')}"></div>
+          <div class="field"><span class="hint" style="margin-top:22px">Needs an Azure DevOps token in Settings → Integrations.</span></div>
+        </div>
+      </div>
       ${pre.ticketId ? `<div class="linked">Linked to the monday.com ticket <b>${esc(pre.ticketName || '')}</b>. The agent reads the ticket and its latest updates.<input type="hidden" name="ticketId" value="${esc(pre.ticketId)}"></div>` : ''}
       <div class="field"><label>Task</label><input type="text" name="title" maxlength="200" required placeholder="e.g. Add pagination to GET /invoices" value="${esc(pre.title || '')}"></div>
       <div class="field"><label>Details <span style="font-weight:400;color:var(--faint)">(optional)</span></label>
@@ -2664,10 +2718,12 @@ function openAssign(pre = {}) {
     const k = kindOf();
     form.classList.toggle('kind-is-review', k === 'review');
     form.classList.toggle('kind-is-conflicts', k === 'conflicts');
+    form.classList.toggle('kind-is-prcomments', k === 'prcomments');
     if (k) form.querySelector(`input[name=mode][value=${k === 'review' ? 'analyze' : 'change'}]`).checked = true;
     F.title.required = !k;
     F.title.placeholder = k === 'review' ? 'Optional: "Review <branch>" when blank'
       : k === 'conflicts' ? 'Optional: "Merge … and fix the conflicts" when blank'
+      : k === 'prcomments' ? 'Optional: "Address the review comments on PR #…" when blank'
       : F.plan.checked ? 'e.g. Let users export validation results to Excel' : 'e.g. Add pagination to GET /invoices';
   };
   const fillRepos = () => {
@@ -2923,6 +2979,31 @@ document.addEventListener('click', async e => {
     catch (err) { toast(err.message, true); }
     return;
   }
+  if (e.target.closest('[data-prc-send]') && drawer) {
+    const t = S.tasks.find(x => x.id === drawer.id);
+    const pc = t && t.prComments;
+    if (!pc) return;
+    const ed = prcEdits[t.id] || {};
+    const box = e.target.closest('.d-section');
+    const replies = pc.replies.filter(r => !r.posted).map(r => {
+      const ta = box.querySelector(`[data-prc-edit="${r.thread}"]`);
+      const pick = box.querySelector(`[data-prc-post="${r.thread}"]`);
+      const res = box.querySelector(`[data-prc-resolve="${r.thread}"]`);
+      return { thread: r.thread, reply: ta ? ta.value : (ed[r.thread] || {}).reply, post: pick ? pick.checked : true, resolve: !!(res && res.checked) };
+    });
+    const n = replies.filter(r => r.post).length;
+    if (!n) return toast('Tick at least one reply to post', true);
+    if (!confirm(`Post ${n} repl${n === 1 ? 'y' : 'ies'} on pull request #${pc.prNumber} from your Azure DevOps account?`)) return;
+    const btn = e.target.closest('[data-prc-send]');
+    btn.disabled = true;
+    try {
+      const r = await api(`/api/tasks/${t.id}/pr-replies`, { method: 'POST', body: { replies } });
+      delete prcEdits[t.id];
+      toast(r.failed.length ? `Posted ${r.posted}; ${r.failed.length} failed (see the log)` : `Posted ${r.posted} repl${r.posted === 1 ? 'y' : 'ies'}`, !!r.failed.length);
+    } catch (err) { toast(err.message, true); }
+    finally { btn.disabled = false; }
+    return;
+  }
   if (e.target.closest('[data-review-post]') && drawer) {
     const pr = ($('#revPr').value || '').trim().replace(/^#/, '');
     const ev = $('#revEvent').value;
@@ -3118,4 +3199,19 @@ load().then(() => { openTaskLink(); }).then(connect).catch(e => {
 // Enter inside the integration editor must not submit the whole Settings form.
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.closest && e.target.closest('.int-editor') && e.target.tagName === 'INPUT') e.preventDefault();
+});
+
+// Keep the owner's edits to drafted PR replies while the task panel re-renders.
+document.addEventListener('input', e => {
+  const el = e.target.closest && e.target.closest('[data-prc-edit]');
+  if (!el || !drawer) return;
+  const ed = (prcEdits[drawer.id] = prcEdits[drawer.id] || {});
+  ed[el.dataset.prcEdit] = { ...(ed[el.dataset.prcEdit] || {}), reply: el.value };
+});
+document.addEventListener('change', e => {
+  const el = e.target.closest && e.target.closest('[data-prc-post],[data-prc-resolve]');
+  if (!el || !drawer) return;
+  const id = el.dataset.prcPost || el.dataset.prcResolve;
+  const ed = (prcEdits[drawer.id] = prcEdits[drawer.id] || {});
+  ed[id] = { ...(ed[id] || {}), [el.dataset.prcPost ? 'post' : 'resolve']: el.checked };
 });

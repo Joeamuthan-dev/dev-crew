@@ -30,6 +30,8 @@ import { INTEGRATION_PRESETS, cleanIntegration, maskIntegrations, toolsFor, mcpF
 import { showToast, toastSupported, createActionLinks } from './lib/toast.mjs';
 import { detectAlerts } from './public/alerts.js';
 import { leadState, leadTree, startOf, leadPromptBlock } from './lib/lead.mjs';
+import { parseAzdoRemote, openThreads, createAzdo, prWebUrl } from './lib/azdo.mjs';
+import { threadsText, parseReplies, lessonsFromReplies, repliesToPost } from './lib/prcomments.mjs';
 import { readRaw, writeRaw, projectFromForm, upsertProject, removeProject, peopleFromForm } from './lib/configfile.mjs';
 
 const DATA = path.join(ROOT, 'data');
@@ -448,7 +450,8 @@ async function execTask(t, handle) {
     const followup = t.pendingFollowup || '';
     t.pendingFollowup = '';
     const resume = followup && t.sessionId ? t.sessionId : undefined;
-    const prompt = resume ? followup : taskPrompt(t) + (followup ? `\n\nAlso from the owner: ${followup}` : '');
+    const threads = kind === 'prcomments' && t.prComments ? `\n\nOpen review threads on pull request #${t.prComments.prNumber} "${t.prComments.title}" (${t.prComments.threads.length}):\n\n${threadsText(t.prComments.threads)}` : '';
+    const prompt = resume ? followup : taskPrompt(t) + threads + (followup ? `\n\nAlso from the owner: ${followup}` : '');
     if (followup) log(t.id, 'you', followup);
 
     const model = t.model || (p.roles[t.role] || {}).model || cfg.settings.model;
@@ -475,7 +478,7 @@ async function execTask(t, handle) {
         cwd, branch: t.branch, base: t.base, readFrom,
         prev: prev ? { role: prev.role, title: prev.title, branch: prev.branch, summary: prev.summary } : null,
         // a plan step's next steps are the plan's own, so it proposes no handoffs of its own
-        handoffs: (t.chainDepth || 0) >= MAX_CHAIN_DEPTH || (kind === 'review' && t.review) || t.origin === 'plan' ? 'off' : policyFor(p),
+        handoffs: (t.chainDepth || 0) >= MAX_CHAIN_DEPTH || (kind === 'review' && t.review) || kind === 'prcomments' || t.origin === 'plan' ? 'off' : policyFor(p),
         plan: !!t.planTask,
         lead: t.lead ? leadPromptBlock({ practice: !!t.lead.practice, roleName: roleName(t.role) }) : '',
         practice: !!(t.leadId && (taskById(t.leadId) || {}).lead && taskById(t.leadId).lead.practice),
@@ -486,6 +489,8 @@ async function execTask(t, handle) {
         lessons: lessonsPromptBlock((S.lessons || {})[lessonKey(p.id, t.repo)]),
         graphTools: graphCtx.tools.length > 0,
         canMerge: !!mergeRoleOf(p),
+        prComments: t.prComments,
+        roleIds: (p.activeRoles || []).filter(id => !roleKind(id)),
       }),
       mode: t.mode,
       kind,
@@ -531,7 +536,7 @@ async function execTask(t, handle) {
     if (t.mode === 'change' && t.baseSha) t.git = await G.branchSummary(repo.path, t.baseSha, t.branch, t.worktree);
     // A change task with no commits and nothing uncommitted made nothing: say so, never 'done' alone.
     if (t.mode === 'change' && t.git && res.ok && !handle.cancelled && !handle.limitHit) {
-      if (!t.git.commits.length && !t.git.uncommitted && !t.mergeTarget) t.noChanges = true; else delete t.noChanges;
+      if (!t.git.commits.length && !t.git.uncommitted && !t.mergeTarget && !t.prComments) t.noChanges = true; else delete t.noChanges;
     }
     if (kind === 'review' && t.review && res.result) {
       const found = parseReview(res.result);
@@ -539,6 +544,16 @@ async function execTask(t, handle) {
       if (found && found.verdict === 'approve' && reviewed && failedChecks(reviewed.checks).length) found.verdict = 'request_changes';
       if (found) t.review = { ...t.review, result: found, posted: null };
       else log(t.id, 'warn', 'The review had no "## Review" block, so there is nothing to post. The report is still below.');
+    }
+    if (kind === 'prcomments' && t.prComments && res.result) {
+      const pc = t.prComments;
+      const fresh = parseReplies(res.result, pc.threads.map(x => x.id), p.activeRoles || []);
+      // keep what was already posted; a follow-up run may redraft the rest
+      const posted = (pc.replies || []).filter(r => r.posted);
+      pc.replies = [...posted, ...fresh.filter(r => !posted.some(x => x.thread === r.thread))];
+      const missing = pc.threads.filter(x => !pc.replies.some(r => r.thread === x.id)).length;
+      if (!fresh.length) log(t.id, 'warn', 'The report had no "## Replies" block, so there are no replies to post. The report is still below.');
+      else log(t.id, 'sys', `Drafted ${fresh.length} repl${fresh.length === 1 ? 'y' : 'ies'} for pull request #${pc.prNumber}${missing ? ` (${missing} thread(s) without a reply)` : ''}. Read them and post them from the task panel.`);
     }
     if (kind === 'conflicts' && t.mergeTarget && t.worktree) {
       // Did the merge land? A half-finished merge is reported, never left looking done.
@@ -1013,7 +1028,8 @@ function mergeRoleOf(p) {
 
 /** Keep what a finished run taught us about its repo, for the next runs there. */
 function learnFrom(t, p, result) {
-  const items = [...parseLessons(result).map(text => ({ text, source: 'agent' })), ...lessonsFromTask(t)];
+  const items = [...parseLessons(result).map(text => ({ text, source: 'agent' })), ...lessonsFromTask(t),
+    ...(t.prComments ? lessonsFromReplies(t.prComments.replies, roleName) : [])];
   if (!items.length) return;
   S.lessons = S.lessons || {};
   const key = lessonKey(p.id, t.repo);
@@ -1022,6 +1038,9 @@ function learnFrom(t, p, result) {
   if (added) log(t.id, 'sys', `Learned ${added} new lesson(s) about ${t.repo && t.repo !== '*' ? t.repo : p.name}.`);
   store.save();
 }
+
+/** The Azure DevOps Personal Access Token: from the environment, else Settings. */
+const azdoToken = () => process.env.AZDO_TOKEN || process.env.AZURE_DEVOPS_EXT_PAT || (cfg.settings.azdo || {}).token || '';
 
 /** After any run of a lead ticket's tasks: update where the ticket stands, and finish it once. */
 function checkLead(t) {
@@ -1150,7 +1169,7 @@ function startPlan(planTask) {
 /** After a task is done: read its handoffs or plan, and start them if the policy says so. */
 function takeNextSteps(t, p, result) {
   const policy = policyFor(p);
-  const roleIds = (p && p.activeRoles && p.activeRoles.length) ? p.activeRoles : ROLES.map(r => r.id);
+  const roleIds = ((p && p.activeRoles && p.activeRoles.length) ? p.activeRoles : ROLES.map(r => r.id)).filter(id => roleKind(id) !== 'prcomments');
   if (t.planTask) {
     const steps = integratePlan(parsePlan(result, { roleIds, repoNames: p ? p.repos.map(r => r.name) : null }), { mergeRole: mergeRoleOf(p) });
     if (!steps.length) { log(t.id, 'warn', 'The plan had no usable steps.'); return; }
@@ -1184,11 +1203,11 @@ async function createTask(b) {
   // "Lead it": the agent you pick plans the ticket, splits it by role and starts the plan itself
   const lead = on(b.lead);
   const plan = on(b.plan) || lead;
-  if (lead && ['review', 'conflicts'].includes(roleKind(b.role))) throw new Error(`The ${roleName(b.role)} cannot lead a ticket: pick the role that owns most of the work.`);
+  if (lead && ['review', 'conflicts', 'prcomments'].includes(roleKind(b.role))) throw new Error(`The ${roleName(b.role)} cannot lead a ticket: pick the role that owns most of the work.`);
   if ((!plan || lead) && !p.activeRoles.includes(b.role)) throw new Error(`${p.name} has no ${roleName(b.role)}. Turn the role on in the project's settings first.`);
   const kind = plan ? '' : roleKind(b.role);
   // The Code Reviewer only reads; the Conflict Fixer always changes (it commits a merge).
-  const mode = plan || kind === 'review' ? 'analyze' : kind === 'conflicts' ? 'change' : b.mode === 'analyze' ? 'analyze' : 'change';
+  const mode = plan || kind === 'review' ? 'analyze' : kind === 'conflicts' || kind === 'prcomments' ? 'change' : b.mode === 'analyze' ? 'analyze' : 'change';
   let title = String(b.title || '').trim();
   refreshRepos(p);
   const special = {};
@@ -1219,6 +1238,28 @@ async function createTask(b) {
     }
     b.repo = repo.name;
   }
+  // The PR Comment Fixer: read the pull request's open threads now, and start from its branch.
+  if (kind === 'prcomments') {
+    const repo = p.repos.find(r => r.name === String(b.repo || '').trim()) || (p.repos.length === 1 ? p.repos[0] : null);
+    if (!repo) throw new Error('Pick the repo the pull request is in.');
+    const pr = String(b.prcPr || b.prNumber || '').trim().replace(/^#/, '');
+    if (!/^\d{1,7}$/.test(pr)) throw new Error('Give the pull request number.');
+    const where = parseAzdoRemote(await G.git(repo.path, ['remote', 'get-url', 'origin'], { allowFail: true }));
+    if (!where) throw new Error(`${repo.name}'s origin is not an Azure DevOps repo, so Dev Crew cannot read its pull request comments.`);
+    const az = createAzdo({ token: azdoToken() });
+    const info = await az.pullRequest(where, pr);
+    const threads = openThreads(await az.threads(where, pr));
+    if (!threads.length) throw new Error(`Pull request #${pr} has no open comments to address.`);
+    const source = String(info.sourceRefName || '').replace(/^refs\/heads\//, '');
+    const target = String(info.targetRefName || '').replace(/^refs\/heads\//, '');
+    await G.fetchOrigin(repo.path);
+    const base = (await G.resolveRef(repo.path, `origin/${source}`)) || (await G.resolveRef(repo.path, source));
+    if (!base) throw new Error(`The pull request's branch ${source} was not found in ${repo.name}, even after fetching.`);
+    special.base = base;
+    special.prComments = { prNumber: pr, title: String(info.title || '').slice(0, 200), url: prWebUrl(where, pr), source, target, azdo: where, threads, replies: [] };
+    b.repo = repo.name;
+    if (!title) title = `Address the review comments on PR #${pr}`;
+  }
   if (!title) throw new Error('Give the task a title.');
   let repoName = String(b.repo || '').trim();
   if (plan && !repoName) repoName = '*';
@@ -1242,7 +1283,7 @@ async function createTask(b) {
   return createTaskFromSpec({
     projectId: p.id, role: plan && !lead ? 'architect' : b.role, mode, repo: repoName, base: special.base || G.cleanRef(b.base),
     title, details, model: String(b.model || ''), ticket,
-    review: special.review || null, mergeTarget: special.mergeTarget || '',
+    review: special.review || null, mergeTarget: special.mergeTarget || '', prComments: special.prComments || null,
     // Per-task overrides from the Assign dialog; blank fields fall back to role/project/app limits.
     limits: cleanLimits({ taskBudgetUsd: b.budgetUsd, taskTimeoutMin: b.timeoutMin }),
     planTask: plan, origin: 'owner',
@@ -1258,7 +1299,7 @@ function createTaskFromSpec(spec, { deferPump = false } = {}) {
     ticket: spec.ticket || null, limits: spec.limits || {},
     planTask: !!spec.planTask, lead: spec.lead || null, leadId: spec.leadId || '', parentId: spec.parentId || '', prevId: spec.prevId || '', dependsOn: spec.dependsOn || [],
     chainDepth: spec.chainDepth || 0, origin: spec.origin || 'owner', planKey: spec.planKey || '',
-    review: spec.review || null, mergeTarget: spec.mergeTarget || '', mergeFrom: spec.mergeFrom || [],
+    review: spec.review || null, mergeTarget: spec.mergeTarget || '', mergeFrom: spec.mergeFrom || [], prComments: spec.prComments || null,
     status: 'queued', createdAt: Date.now(), queuedAt: Date.now(), costUsd: 0, turns: 0, history: [],
   };
   // Kept so the cost page can later compare what we expected with what happened.
@@ -1373,6 +1414,33 @@ async function route(req, res, url) {
       const child = startHandoff(t, h);
       touchTask(t);
       return send(res, 200, { task: t, child });
+    }
+    // /api/tasks/:id/pr-replies {replies: [{thread, reply, post, resolve}]}: post the PR Comment
+    // Fixer's replies (as the owner edited them) on the Azure DevOps pull request. Only ever on the
+    // owner's click; a thread is marked fixed only when the owner ticks it.
+    if (m === 'POST' && action === 'pr-replies') {
+      const b = await readBody(req);
+      const pc = t.prComments;
+      if (!pc || !(pc.replies || []).length) return send(res, 400, { error: 'This task has no replies to post.' });
+      const list = repliesToPost(pc.replies, b.replies);
+      if (!list.length) return send(res, 400, { error: 'Nothing to post: every reply is posted already, or none is ticked.' });
+      let az;
+      try { az = createAzdo({ token: azdoToken() }); } catch (e) { return send(res, 400, { error: e.message }); }
+      const failed = [];
+      for (const r of list) {
+        const d = pc.replies.find(x => x.thread === r.thread);
+        const th = pc.threads.find(x => x.id === r.thread);
+        try {
+          await az.reply(pc.azdo, pc.prNumber, r.thread, r.reply, th && th.comments[0] ? th.comments[0].id : 1);
+          Object.assign(d, { reply: r.reply, posted: Date.now() });
+          if (r.resolve) { await az.setStatus(pc.azdo, pc.prNumber, r.thread, 'fixed'); d.resolved = true; }
+        } catch (e) { failed.push(`thread ${r.thread}: ${e.message}`); }
+      }
+      const ok = list.length - failed.length;
+      if (ok) log(t.id, 'sys', `Posted ${ok} repl${ok === 1 ? 'y' : 'ies'} on pull request #${pc.prNumber}.`);
+      if (failed.length) log(t.id, 'warn', `Could not post: ${failed.join('; ')}`.slice(0, 800));
+      touchTask(t);
+      return send(res, failed.length && !ok ? 502 : 200, { task: t, posted: ok, failed });
     }
     // /api/tasks/:id/review/post {prNumber, event}: post the Code Reviewer's findings on the
     // pull request with the GitHub CLI. Only ever on the owner's click.
@@ -1708,6 +1776,7 @@ async function route(req, res, url) {
         configFile: path.basename(cfg.file),
       },
       mondayTokenFromEnv: !!process.env.MONDAY_API_TOKEN,
+      azdoTokenFromEnv: !!(process.env.AZDO_TOKEN || process.env.AZURE_DEVOPS_EXT_PAT),
       claude: await claudeFeatures(cfg.settings.claudeCommand),
       permissions: {
         change: show(change.allowed), analyze: show(analyze.allowed), denied: show(change.disallowed),
