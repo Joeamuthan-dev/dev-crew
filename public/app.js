@@ -175,11 +175,28 @@ function roleChip(roleId, cls = '') {
   return `<span class="role-chip ${cls}" style="--rc:${r.color}" title="${esc(r.name)}">${esc(r.short)}</span>`;
 }
 
+const NEEDS_YOU_HEAD = { blocked: 'The agent could not do this task', partial: 'The agent did only part of this task', 'no-changes': 'The agent changed nothing', checks: 'The project\'s checks still fail' };
+
+/** A run that ended without doing the work: why, and what the owner can do. */
+function needsYouHtml(t) {
+  if (t.status === 'blocked' && t.needsYou) {
+    const ny = t.needsYou;
+    return `<div class="d-section needs-you"><h4>Needs you</h4><div class="box">
+      <div class="ny-head">${esc(NEEDS_YOU_HEAD[ny.kind] || 'This task needs you')}</div>
+      <div class="ny-why">${esc(ny.reason)}</div>
+      <p class="hint">Send a follow-up to tell the agent how to go on, or press <b>Accept as done</b> if this is fine as it is. Steps that depend on this task wait until you decide.${ny.kind === 'blocked' || ny.kind === 'partial' ? ' The reason is saved as a lesson, so the next plan and run know it.' : ''}</p>
+    </div></div>`;
+  }
+  if (t.accepted) return `<div class="d-section"><p class="hint">You accepted this as done ${ago(t.accepted.at)} (${esc(NEEDS_YOU_HEAD[t.accepted.kind] || '')}: ${esc(t.accepted.reason)}).</p></div>`;
+  return '';
+}
+
 function statusPill(t) {
   if (t.status === 'running') return '<span class="pill blue">Working</span>';
   if (t.status === 'queued') return '<span class="pill blue">Queued</span>';
   if (t.status === 'failed') return '<span class="pill red">Failed</span>';
   if (t.status === 'stopped') return `<span class="pill amber" title="${esc(t.error || '')}">Stopped · ${t.stopReason === 'budget' ? 'cost limit' : 'time limit'}</span>`;
+  if (t.status === 'blocked' && t.needsYou) return `<span class="pill amber" title="${esc(t.error || '')}">Needs you</span>`;
   if (t.status === 'blocked') return `<span class="pill red" title="${esc(t.error || '')}">Blocked</span>`;
   if (t.status === 'queued' && waitingOn(t).length) return `<span class="pill" title="Starts when the tasks it depends on are done">Waiting</span>`;
   if (t.status === 'done' && t.noChanges) return '<span class="pill amber" title="Finished without a single commit">No changes</span>';
@@ -2291,7 +2308,8 @@ function refreshDrawer(first) {
       ${t.appliedLimits || t.limits ? (() => { const l = t.appliedLimits || {}; const parts = [l.taskBudgetUsd ? `$${l.taskBudgetUsd} per run` : '', l.taskTimeoutMin ? `${l.taskTimeoutMin} min per run` : ''].filter(Boolean); return parts.length ? `<dt>Limits</dt><dd>${parts.join(' · ')}</dd>` : ''; })() : ''}
     </dl>
     ${t.details ? `<div class="d-section"><h4>Details</h4><div class="box md">${md(t.details)}</div></div>` : ''}
-    ${t.error && t.status !== 'done' ? `<div class="d-section"><div class="err-box">${esc(t.error)}</div></div>` : ''}
+    ${t.error && t.status !== 'done' && !t.needsYou ? `<div class="d-section"><div class="err-box">${esc(t.error)}</div></div>` : ''}
+    ${needsYouHtml(t)}
     ${g ? `<div class="d-section"><h4>Branch</h4><div class="box">
         <div style="margin-bottom:6px">${g.commits.length} commit(s)${g.shortstat ? ' · ' + esc(g.shortstat) : ''}${g.uncommitted ? ` · <span style="color:var(--amber)">${g.uncommitted} uncommitted file(s) in the worktree</span>` : ''}</div>
         ${g.commits.length ? `<div class="commits">${esc(g.commits.join('\n'))}</div>` : ''}
@@ -2328,6 +2346,7 @@ function refreshDrawer(first) {
         ${!active && t.worktree && !t.cleaned ? '<button class="btn" data-task-act="cleanup" title="Delete the worktree folder; the branch stays in the repo">Remove worktree</button>' : ''}
         ${!active ? '<button class="btn ghost danger" data-task-act="delete">Delete</button>' : ''}
       </div>
+      ${t.status === 'blocked' && t.needsYou ? '<button class="btn" data-task-act="accept" title="Take this run as done; the steps after it start">Accept as done</button>' : ''}
       ${canFollow && t.status === 'stopped' ? '<button class="btn" data-task-act="continue" title="Resume the same session with a new allowance">Continue</button>' : ''}
       ${canFollow ? '<button class="btn primary" data-task-act="followup">Send follow-up</button>' : ''}
     </div>`;
@@ -2619,6 +2638,9 @@ async function taskAction(act) {
       } });
       if ($('#followText')) $('#followText').value = '';
       toast('Continuing from where it stopped');
+    } else if (act === 'accept') {
+      await api(`/api/tasks/${id}/accept`, { method: 'POST' });
+      toast('Accepted as done: the steps after it can start');
     } else if (act === 'cancel') {
       await api(`/api/tasks/${id}/cancel`, { method: 'POST' });
     } else if (act === 'cleanup') {

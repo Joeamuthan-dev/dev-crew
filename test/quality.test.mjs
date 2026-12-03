@@ -110,7 +110,7 @@ test('a repeated lesson gains weight instead of a copy; pinned and frequent ones
 
 test('change and read-only tasks may report lessons; plans and merges do not', () => {
   const p = { name: 'X', stack: '', context: '', repos: [{ name: 'api', path: '/x' }], roles: {}, activeRoles: null };
-  assert.match(taskSystemPrompt(p, 'backend', 'change', { cwd: '/x', branch: 'b', base: 'main', lessons: 'Lessons from earlier runs in this repo:\n- use X' }), /Lessons from earlier runs[\s\S]*## Lessons \(optional\)/);
+  assert.match(taskSystemPrompt(p, 'backend', 'change', { cwd: '/x', branch: 'b', base: 'main', lessons: 'Lessons from earlier runs in this repo:\n- use X' }), /Lessons from earlier runs[\s\S]*## Outcome[\s\S]*## Lessons\r?\n/);
   assert.doesNotMatch(taskSystemPrompt(p, 'architect', 'analyze', { cwd: '/x', plan: true }), /## Lessons/);
 });
 
